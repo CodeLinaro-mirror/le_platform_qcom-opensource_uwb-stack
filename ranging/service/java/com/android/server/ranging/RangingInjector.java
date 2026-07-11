@@ -24,6 +24,7 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
+import android.app.AppOpsManager;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.AttributionSource;
@@ -103,6 +104,7 @@ public class RangingInjector {
 
     private final CapabilitiesProvider mCapabilitiesProvider;
     private final PermissionManager mPermissionManager;
+    private final AppOpsManager mAppOpsManager;
 
     private final Looper mLooper;
 
@@ -124,6 +126,7 @@ public class RangingInjector {
         mOobController = new OobController(this);
         mTelemetryManager = new TelemetryManager(this);
         mPermissionManager = context.getSystemService(PermissionManager.class);
+        mAppOpsManager = context.getSystemService(AppOpsManager.class);
         mAlarmHandler = new Handler(mLooper);
         mDeviceConfigFacade = new DeviceConfigFacade(new Handler(mLooper), mContext);
         sInstance = this;
@@ -277,6 +280,75 @@ public class RangingInjector {
         int permissionCheckResult = mPermissionManager.checkPermissionForStartDataDelivery(
                 RANGING, attributionSource, message);
         return permissionCheckResult == PERMISSION_GRANTED;
+    }
+
+    public boolean checkLocationPermissionForStartDataDelivery(
+            @NonNull AttributionSource attributionSource, @NonNull String message) {
+        int permissionCheckResult = mPermissionManager.checkPermissionForStartDataDelivery(
+                android.Manifest.permission.ACCESS_FINE_LOCATION, attributionSource, message);
+        return permissionCheckResult == PERMISSION_GRANTED;
+    }
+
+    public void finishRangingPermissionForDataDelivery(
+            @NonNull AttributionSource attributionSource) {
+        mPermissionManager.finishDataDelivery(RANGING, attributionSource);
+    }
+
+    public void finishLocationPermissionForDataDelivery(
+            @NonNull AttributionSource attributionSource) {
+        mPermissionManager.finishDataDelivery(
+                android.Manifest.permission.ACCESS_FINE_LOCATION, attributionSource);
+    }
+
+    public void enforceLocationPermissionForPreflight(
+            @NonNull AttributionSource attributionSource) {
+        if (!attributionSource.checkCallingUid()) {
+            throw new SecurityException("Invalid attribution source " + attributionSource
+                    + ", callingUid: " + Binder.getCallingUid());
+        }
+        int permissionCheckResult = mPermissionManager.checkPermissionForPreflight(
+                android.Manifest.permission.ACCESS_FINE_LOCATION, attributionSource);
+        Log.i(TAG, "enforceLocationPermissionForPreflight: permissionCheckResult = "
+                + permissionCheckResult
+                + " for pkg: " + attributionSource.getPackageName()
+                + " uid: " + attributionSource.getUid());
+        if (permissionCheckResult != PERMISSION_GRANTED) {
+            throw new SecurityException("Caller does not hold ACCESS_FINE_LOCATION permission");
+        }
+        String op = AppOpsManager.permissionToOp(android.Manifest.permission.ACCESS_FINE_LOCATION);
+        if (op != null) {
+            int opMode = mAppOpsManager.checkOpNoThrow(op, attributionSource.getUid(),
+                    attributionSource.getPackageName());
+            if (opMode != AppOpsManager.MODE_ALLOWED && opMode != AppOpsManager.MODE_DEFAULT) {
+                throw new SecurityException("Caller location AppOp is not allowed");
+            }
+        }
+    }
+
+    public void enforceBackgroundLocationPermissionForPreflight(
+            @NonNull AttributionSource attributionSource) {
+        if (!attributionSource.checkCallingUid()) {
+            throw new SecurityException("Invalid attribution source " + attributionSource
+                    + ", callingUid: " + Binder.getCallingUid());
+        }
+        int permissionCheckResult = mPermissionManager.checkPermissionForPreflight(
+                android.Manifest.permission.ACCESS_BACKGROUND_LOCATION, attributionSource);
+        Log.i(TAG, "enforceBackgroundLocationPermissionForPreflight: permissionCheckResult = "
+                + permissionCheckResult
+                + " for pkg: " + attributionSource.getPackageName()
+                + " uid: " + attributionSource.getUid());
+        if (permissionCheckResult != PERMISSION_GRANTED) {
+            throw new SecurityException(
+                    "Caller does not hold ACCESS_BACKGROUND_LOCATION permission");
+        }
+        String op = AppOpsManager.permissionToOp(android.Manifest.permission.ACCESS_FINE_LOCATION);
+        if (op != null) {
+            int opMode = mAppOpsManager.checkOpNoThrow(op, attributionSource.getUid(),
+                    attributionSource.getPackageName());
+            if (opMode != AppOpsManager.MODE_ALLOWED && opMode != AppOpsManager.MODE_DEFAULT) {
+                throw new SecurityException("Caller location AppOp is not allowed in background");
+            }
+        }
     }
 
     /**
