@@ -1,0 +1,24 @@
+package {
+    default_team: "trendy_team_fwk_uwb",
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+rust_ffi_shared {
+    name: "libuwb_uci_ffi",
+    crate_name: "uwb_uci_ffi",
+    srcs: ["src/lib.rs"],
+    rustlibs: [
+        "libuci_hal_android",
+        "libuwb_core",
+        "libuwb_uci_packets",
+        "liblog_rust",
+        "liblogger",
+        "libtokio",
+    ],
+    prefer_rlib: true,
+    apex_available: [
+        "com.android.uwb",
+        "//apex_available:platform",
+    ],
+    min_sdk_version: "Tiramisu",
+}
