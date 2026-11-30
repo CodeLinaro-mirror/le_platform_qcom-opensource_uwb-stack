@@ -58,6 +58,7 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.test_utils.BlockingBluetoothAdapter;
 import android.content.BroadcastReceiver;
+import com.android.compatibility.common.util.SystemUtil;
 import android.content.Context;
 import android.content.ContextParams;
 import android.content.Intent;
@@ -155,6 +156,14 @@ public class RangingManagerTest {
         assertThat(packageManager).isNotNull();
         // Check is any ranging tech is supported.
         assumeTrue(isAnyRangingTechSupported(packageManager));
+
+        // Start RangingTestActivity to foreground the test package so that
+        // foreground location checks pass when expected.
+        Intent intent = new Intent(mContext, RangingTestActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        mContext.startActivity(intent);
+        assertThat(RangingTestActivity.sCreatedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+
         mRangingManager = mContext.getSystemService(RangingManager.class);
         assertThat(mRangingManager).isNotNull();
         CapabilitiesCallback callback = new CapabilitiesCallback(new CountDownLatch(1));
@@ -197,6 +206,11 @@ public class RangingManagerTest {
         // Just in case if some test failed.
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.dropShellPermissionIdentity();
+
+        // Finish the RangingTestActivity to clean up
+        if (RangingTestActivity.sInstance != null) {
+            RangingTestActivity.sInstance.finish();
+        }
     }
 
     public boolean isAnyRangingTechSupported(PackageManager packageManager) {
@@ -658,6 +672,7 @@ public class RangingManagerTest {
         private final CountDownLatch mOnOpenedCalled = new CountDownLatch(1);
         private CountDownLatch mOnClosedCalled = new CountDownLatch(1);
         private CountDownLatch mOnPeerAdded = new CountDownLatch(1);
+        public int mClosedReason = -1;
         private CountDownLatch mOnPeerRemoved = new CountDownLatch(1);
         private CountDownLatch mOnOpenFailed = new CountDownLatch(1);
         private CountDownLatch mOnDlTdoaResultsCalled = new CountDownLatch(1);
@@ -709,6 +724,7 @@ public class RangingManagerTest {
 
         @Override
         public void onClosed(int reasonCode) {
+            mClosedReason = reasonCode;
             mOnClosedCalled.countDown();
         }
 
@@ -2145,5 +2161,117 @@ public class RangingManagerTest {
                 UUID.fromString("12345678-1234-1234-1234-123456789012"));
         assertThat(rangingDevice.getDlTdoaUwbAddress()).isEqualTo(
                 UwbAddress.fromBytes(new byte[] {(byte) 0x01, (byte) 0x02}));
+    }
+
+    private RangingPreference getDlTdoaRangingPreference(int sessionId) {
+        UwbAddress deviceAddress = UwbAddress.createRandomShortAddress();
+        DlTdoaRangingParams dlTdoaParams =
+                new DlTdoaRangingParams.Builder(sessionId)
+                        .setComplexChannel(
+                                new UwbComplexChannel.Builder()
+                                        .setChannel(9)
+                                        .setPreambleIndex(10)
+                                        .build())
+                        .setDeviceAddress(deviceAddress)
+                        .setSessionKeyInfo(new byte[] {0x01, 0x02, 0x03, 0x04})
+                        .setRangingIntervalMillis(240)
+                        .setSlotDuration(DURATION_2_MS)
+                        .setSlotsPerRangingRound(20)
+                        .setRangingRoundIndexes(new byte[] {0x01, 0x05})
+                        .build();
+
+        RangingDevice rangingDevice = new RangingDevice.Builder().build();
+
+        RawRangingDevice rawTagDevice =
+                new RawRangingDevice.Builder()
+                        .setRangingDevice(rangingDevice)
+                        .setDlTdoaRangingParams(dlTdoaParams)
+                        .build();
+
+        RawDtTagRangingConfig dtTagConfig = new RawDtTagRangingConfig.Builder(rawTagDevice).build();
+
+        return new RangingPreference.Builder(DEVICE_ROLE_DT_TAG, dtTagConfig)
+                .setSessionConfig(new SessionConfig.Builder().build())
+                .build();
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
+    public void testDlTdoaRanging_WithoutFineLocationPermission_Fails() throws Exception {
+        checkUwbDlTDoaSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+
+        // Deny fine location via AppOps
+        SystemUtil.runShellCommand(
+                "cmd appops set --uid android.ranging.cts android:fine_location ignore");
+
+        // Adopt only RANGING permission
+        uiAutomation.adoptShellPermissionIdentity(android.Manifest.permission.RANGING);
+
+        try {
+            RangingSessionCallback callback = new RangingSessionCallback();
+            RangingSession rangingSession =
+                    mRangingManager.createRangingSession(MoreExecutors.directExecutor(), callback);
+            assertThat(rangingSession).isNotNull();
+
+            RangingPreference preference = getDlTdoaRangingPreference(9999);
+            rangingSession.start(preference);
+            fail("Expected SecurityException due to missing ACCESS_FINE_LOCATION");
+        } catch (SecurityException e) {
+            // expected
+            Log.i(TAG, "Failed as expected with missing ACCESS_FINE_LOCATION: " + e);
+        } finally {
+            SystemUtil.runShellCommand(
+                    "cmd appops set --uid android.ranging.cts android:fine_location allow");
+            uiAutomation.dropShellPermissionIdentity();
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
+    public void testDlTdoaRanging_WithoutBackgroundLocationPermission_FailsOnBackground()
+            throws Exception {
+        checkUwbDlTDoaSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+
+        // Ensure simulated state is foreground at start
+        SystemUtil.runShellCommand(
+                "cmd ranging simulate-app-state-change android.ranging.cts foreground");
+
+        // Adopt RANGING and ACCESS_FINE_LOCATION, but NOT ACCESS_BACKGROUND_LOCATION
+        uiAutomation.adoptShellPermissionIdentity(
+                android.Manifest.permission.RANGING,
+                android.Manifest.permission.ACCESS_FINE_LOCATION);
+
+        try {
+            RangingSessionCallback callback = new RangingSessionCallback();
+            RangingSession rangingSession =
+                    mRangingManager.createRangingSession(MoreExecutors.directExecutor(), callback);
+            assertThat(rangingSession).isNotNull();
+
+            RangingPreference preference = getDlTdoaRangingPreference(9996);
+
+            Log.i(TAG, "Starting DL-TDOA session in foreground...");
+            rangingSession.start(preference);
+
+            // Wait for started/opened
+            assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+
+            // Now simulate moving app to background
+            Log.i(TAG, "Simulating moving app to background...");
+            SystemUtil.runShellCommand(
+                    "cmd ranging simulate-app-state-change android.ranging.cts background");
+
+            // Verify the session gets closed with SYSTEM_POLICY because it lacks
+            // background location permission
+            assertThat(callback.mOnClosedCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            assertEquals(RangingSession.Callback.REASON_SYSTEM_POLICY, callback.mClosedReason);
+            Log.i(TAG, "Session closed successfully with expected reason: SYSTEM_POLICY");
+        } finally {
+            SystemUtil.runShellCommand("cmd ranging simulate-app-state-change android.ranging.cts");
+            uiAutomation.dropShellPermissionIdentity();
+        }
     }
 }
