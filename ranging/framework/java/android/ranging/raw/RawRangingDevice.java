@@ -20,6 +20,7 @@ import android.annotation.FlaggedApi;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.SuppressLint;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.RangingDevice;
@@ -442,9 +443,16 @@ public final class RawRangingDevice implements Parcelable {
         /**
          * Sets the DL-TDOA ranging parameters.
          *
+         * <p>Requires {@code android.Manifest.permission.ACCESS_FINE_LOCATION} permission. If
+         * ranging is initiated or active while the calling application is in the background, {@code
+         * android.Manifest.permission.ACCESS_BACKGROUND_LOCATION} is also required. See <a
+         * href="https://developer.android.com/develop/sensors-and-location/location/permissions">
+         * Request location permissions</a> for details on requesting location permission.
+         *
          * @param params the {@link DlTdoaRangingParams} to be set.
          * @return this {@link Builder} instance for chaining calls.
          */
+        @SuppressLint("RequiresPermission")
         @NonNull
         @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
         public Builder setDlTdoaRangingParams(@NonNull DlTdoaRangingParams params) {
